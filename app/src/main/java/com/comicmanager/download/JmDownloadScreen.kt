@@ -16,11 +16,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.comicmanager.R
 import com.comicmanager.download.jm.JmBrowseSection
+import com.comicmanager.util.JmIdParser
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun JmDownloadScreen(
     viewModel: JmDownloadViewModel,
+    onShowInShelf: (String) -> Unit,
     isActive: Boolean = true,
     externalOpenId: String? = null,
     externalOpenToken: Int = 0,
@@ -38,9 +40,13 @@ fun JmDownloadScreen(
     ) {
         buildMap {
             if (state.isDownloading) {
-                state.failedAlbums.forEach { put(it.id, R.string.jm_queue_failed) }
-                state.queuedAlbums.forEach { put(it.id, R.string.jm_queue_queued) }
-                if (state.currentAlbumId.isNotBlank()) put(state.currentAlbumId, R.string.downloading)
+                state.failedAlbums.forEach { album ->
+                    JmIdParser.normalize(album.id)?.let { put(it, R.string.jm_queue_failed) }
+                }
+                state.queuedAlbums.forEach { album ->
+                    JmIdParser.normalize(album.id)?.let { put(it, R.string.jm_queue_queued) }
+                }
+                JmIdParser.normalize(state.currentAlbumId)?.let { put(it, R.string.downloading) }
             }
             state.downloadedAlbumIds.forEach { put(it, R.string.jm_queue_in_library) }
         }
@@ -173,6 +179,7 @@ fun JmDownloadScreen(
                 onEnrichTitles = viewModel::enrichJmTitles,
                 onDownload = viewModel::startNativeDownload,
                 onBatchDownload = viewModel::startBatchDownload,
+                onShowInShelf = onShowInShelf,
                 downloadStatusLabels = downloadStatusLabels,
                 isDownloading = state.isDownloading,
                 isCancelling = state.isCancelling,

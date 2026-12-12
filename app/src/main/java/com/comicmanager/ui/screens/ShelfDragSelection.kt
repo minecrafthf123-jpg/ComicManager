@@ -17,6 +17,7 @@ import com.comicmanager.util.DragSelectionSession
 import kotlin.math.abs
 
 private enum class SelectionGestureStart { DRAG, CANCEL }
+private const val HORIZONTAL_SELECTION_RATIO = 1.5f
 
 /** Horizontal swipes select; a vertical swipe still scrolls until a selection drag starts. */
 @Composable
@@ -105,7 +106,7 @@ internal fun Modifier.shelfDragSelection(
                             latestChange = change
                             val distance = change.position - down.position
                             if (distance.getDistance() >= viewConfiguration.touchSlop) {
-                                outcome = if (abs(distance.x) > abs(distance.y)) {
+                                outcome = if (abs(distance.x) > HORIZONTAL_SELECTION_RATIO * abs(distance.y)) {
                                     SelectionGestureStart.DRAG
                                 } else {
                                     SelectionGestureStart.CANCEL

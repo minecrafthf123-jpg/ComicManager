@@ -22,8 +22,8 @@ android {
         applicationId = "com.comicmanager"
         minSdk = 24
         targetSdk = 34
-        versionCode = 9
-        versionName = "2.3.1"
+        versionCode = 12
+        versionName = "2.3.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

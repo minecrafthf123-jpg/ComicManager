@@ -32,6 +32,7 @@ fun JmDetailScreen(
     onGetPageCount: suspend (JmAlbum) -> Int?,
     onGetComments: suspend (String, Int) -> List<JmComment>,
     onDownload: (String) -> Unit,
+    onShowInShelf: () -> Unit,
     @StringRes downloadStatusLabel: Int?,
     isDownloading: Boolean,
     isCancelling: Boolean,
@@ -160,17 +161,22 @@ fun JmDetailScreen(
                                         )
                                     }
                                 }
+                                val inLibrary = downloadStatusLabel == R.string.jm_queue_in_library
                                 Button(
-                                    onClick = { onDownload(loaded.id) },
-                                    enabled = downloadStatusLabel == null && !isCancelling,
+                                    onClick = { if (inLibrary) onShowInShelf() else onDownload(loaded.id) },
+                                    enabled = inLibrary || (downloadStatusLabel == null && !isCancelling),
                                     interactionSource = downloadInteraction,
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(downloadInteraction)
                                 ) {
-                                    Icon(painterResource(R.drawable.ic_material_download), null, Modifier.size(20.dp))
+                                    Icon(
+                                        painterResource(if (inLibrary) R.drawable.ic_material_menu_book else R.drawable.ic_material_download),
+                                        null, Modifier.size(20.dp)
+                                    )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         stringResource(
-                                            downloadStatusLabel ?: if (isDownloading) R.string.jm_queue_add
+                                            if (inLibrary) R.string.jm_queue_show_in_library
+                                            else downloadStatusLabel ?: if (isDownloading) R.string.jm_queue_add
                                             else R.string.download_to_library
                                         )
                                     )

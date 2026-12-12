@@ -25,6 +25,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +57,16 @@ fun MainPagerScreen(
 ) {
     val pagerState = rememberPagerState(pageCount = { MainPage.entries.size })
     val scope = rememberCoroutineScope()
+    val shelfModel: MainViewModel = viewModel(
+        factory = MainViewModel.Factory(repository, LocalContext.current.applicationContext)
+    )
+    val pageViewConfiguration = LocalViewConfiguration.current
+    val pagerViewConfiguration = remember(pageViewConfiguration) {
+        object : ViewConfiguration by pageViewConfiguration {
+            // Give vertical content time to claim a drag with some horizontal drift.
+            override val touchSlop = pageViewConfiguration.touchSlop * 1.6f
+        }
+    }
     var jmOpenId by rememberSaveable { mutableStateOf<String?>(null) }
     var jmOpenToken by rememberSaveable { mutableIntStateOf(0) }
     val settledPage = pagerState.settledPage
@@ -74,48 +86,55 @@ fun MainPagerScreen(
             }
         }
     ) { padding ->
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
-            // Retain the JM search and folder detail while switching between the four pages.
-            beyondBoundsPageCount = MainPage.entries.lastIndex,
-            key = { MainPage.entries[it].name }
-        ) { index ->
-            val isActive = index == settledPage && !pagerState.isScrollInProgress
-            when (MainPage.entries[index]) {
-                MainPage.LIBRARY -> {
-                    val model: MainViewModel = viewModel(
-                        factory = MainViewModel.Factory(repository, LocalContext.current.applicationContext)
-                    )
-                    MainScreen(
-                        viewModel = model,
-                        repository = repository,
-                        isActive = isActive,
-                        onComicClick = onComicClick,
-                        onJmDetail = { id ->
-                            jmOpenId = id
-                            jmOpenToken++
-                            scope.launch { pagerState.animateScrollToPage(MainPage.JM.ordinal) }
+        CompositionLocalProvider(LocalViewConfiguration provides pagerViewConfiguration) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+                // Retain the JM search and folder detail while switching between the four pages.
+                beyondBoundsPageCount = MainPage.entries.lastIndex,
+                key = { MainPage.entries[it].name }
+            ) { index ->
+                CompositionLocalProvider(LocalViewConfiguration provides pageViewConfiguration) {
+                    val isActive = index == settledPage && !pagerState.isScrollInProgress
+                    when (MainPage.entries[index]) {
+                        MainPage.LIBRARY -> {
+                            MainScreen(
+                                viewModel = shelfModel,
+                                repository = repository,
+                                isActive = isActive,
+                                onComicClick = onComicClick,
+                                onJmDetail = { id ->
+                                    jmOpenId = id
+                                    jmOpenToken++
+                                    scope.launch { pagerState.animateScrollToPage(MainPage.JM.ordinal) }
+                                }
+                            )
                         }
-                    )
-                }
-                MainPage.HISTORY -> {
-                    val model: HistoryViewModel = viewModel(factory = HistoryViewModel.Factory(repository))
-                    HistoryScreen(viewModel = model, onComicClick = onComicClick)
-                }
-                MainPage.JM -> {
-                    val model: JmDownloadViewModel = viewModel(factory = JmDownloadViewModel.Factory(repository))
-                    JmDownloadScreen(
-                        viewModel = model,
-                        isActive = isActive,
-                        externalOpenId = jmOpenId,
-                        externalOpenToken = jmOpenToken,
-                        onExternalConsumed = { jmOpenId = null }
-                    )
-                }
-                MainPage.FOLDERS -> {
-                    val model: FolderViewModel = viewModel(factory = FolderViewModel.Factory(repository))
-                    FolderScreen(viewModel = model, onComicClick = onComicClick, isActive = isActive)
+                        MainPage.HISTORY -> {
+                            val model: HistoryViewModel = viewModel(factory = HistoryViewModel.Factory(repository))
+                            HistoryScreen(viewModel = model, onComicClick = onComicClick)
+                        }
+                        MainPage.JM -> {
+                            val model: JmDownloadViewModel = viewModel(factory = JmDownloadViewModel.Factory(repository))
+                            JmDownloadScreen(
+                                viewModel = model,
+                                isActive = isActive,
+                                onShowInShelf = { id ->
+                                    scope.launch {
+                                        shelfModel.showJmComicInShelf(id)
+                                        pagerState.animateScrollToPage(MainPage.LIBRARY.ordinal)
+                                    }
+                                },
+                                externalOpenId = jmOpenId,
+                                externalOpenToken = jmOpenToken,
+                                onExternalConsumed = { jmOpenId = null }
+                            )
+                        }
+                        MainPage.FOLDERS -> {
+                            val model: FolderViewModel = viewModel(factory = FolderViewModel.Factory(repository))
+                            FolderScreen(viewModel = model, onComicClick = onComicClick, isActive = isActive)
+                        }
+                    }
                 }
             }
         }

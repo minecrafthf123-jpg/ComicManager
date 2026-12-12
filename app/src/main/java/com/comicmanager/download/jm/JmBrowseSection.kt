@@ -5,6 +5,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -71,6 +72,7 @@ fun JmBrowseSection(
     onEnrichTitles: suspend (List<JmSearchItem>) -> List<JmSearchItem>,
     onDownload: (String) -> Unit,
     onBatchDownload: (List<JmSearchItem>) -> Unit,
+    onShowInShelf: (String) -> Unit,
     downloadStatusLabels: Map<String, Int>,
     isDownloading: Boolean,
     isCancelling: Boolean,
@@ -99,14 +101,14 @@ fun JmBrowseSection(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var searchFocused by remember { mutableStateOf(false) }
     val availableItems = remember(results, downloadStatusLabels) {
-        results.filter { it.id !in downloadStatusLabels }
+        results.filter { JmIdParser.normalize(it.id) !in downloadStatusLabels }
     }
     val selectedItems = remember(availableItems, selectedIds) {
         availableItems.filter { it.id in selectedIds }
     }
 
     LaunchedEffect(downloadStatusLabels.keys) {
-        selectedIds = selectedIds - downloadStatusLabels.keys
+        selectedIds = selectedIds.filterTo(mutableSetOf()) { JmIdParser.normalize(it) !in downloadStatusLabels }
     }
 
     fun dismissKeyboard() {
@@ -340,12 +342,18 @@ fun JmBrowseSection(
                         }
                     }
                     items(results, key = { it.id }) { item ->
-                        val statusLabel = downloadStatusLabels[item.id]
+                        val statusLabel = JmIdParser.normalize(item.id)?.let(downloadStatusLabels::get)
                         JmSearchCard(
                             item = item,
                             selectionMode = selectionMode,
                             checked = statusLabel == null && item.id in selectedIds,
                             downloadStatusLabel = statusLabel,
+                            onShowInShelf = if (!selectionMode && statusLabel == R.string.jm_queue_in_library) {
+                                {
+                                    dismissKeyboard()
+                                    onShowInShelf(item.id)
+                                }
+                            } else null,
                             onClick = { if (selectionMode) toggleSelection(item.id) else openDetail(item.id) },
                             onLongClick = if (statusLabel == null) {
                                 {
@@ -383,6 +391,7 @@ fun JmBrowseSection(
                 JmDetailScreen(
                     albumId = albumId, onGetDetail = onGetDetail, onGetPageCount = onGetPageCount,
                     onGetComments = onGetComments, onDownload = onDownload,
+                    onShowInShelf = { onShowInShelf(albumId) },
                     downloadStatusLabel = JmIdParser.normalize(albumId)?.let(downloadStatusLabels::get),
                     isDownloading = isDownloading,
                     isCancelling = isCancelling,
@@ -442,6 +451,7 @@ private fun JmSearchCard(
     selectionMode: Boolean,
     checked: Boolean,
     @StringRes downloadStatusLabel: Int?,
+    onShowInShelf: (() -> Unit)?,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
     onCheckedChange: () -> Unit
@@ -465,10 +475,18 @@ private fun JmSearchCard(
                 Box {
                     JmArtwork(item.id, Modifier.fillMaxWidth().aspectRatio(0.75f))
                     downloadStatusLabel?.let { label ->
+                        val badgeModifier = Modifier.align(Alignment.BottomStart).padding(4.dp)
+                        val badgeShape = MaterialTheme.shapes.small
                         Surface(
-                            modifier = Modifier.align(Alignment.BottomStart).padding(4.dp),
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            modifier = if (onShowInShelf == null) badgeModifier else badgeModifier
+                                .clip(badgeShape)
+                                .clickable(
+                                    onClickLabel = stringResource(R.string.jm_queue_show_in_library),
+                                    onClick = onShowInShelf
+                                ),
+                            shape = badgeShape,
+                            color = if (onShowInShelf == null) MaterialTheme.colorScheme.surfaceContainerHigh
+                                else MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Text(
                                 stringResource(label),

@@ -51,18 +51,40 @@ class ShelfPriorityTest {
     }
 
     @Test
-    fun customOrderPlacesArrivalsAndCanThenMoveAnyComicFreely() {
-        val books = listOf(comic("10", 100, isJmDownload = true), comic("20", 200), comic("30", 300, isJmDownload = true))
-        val saved = listOf(20L, 99L, 10L)
-        val arrivals = books + comic("40", 500)
-        val updated = reconcileCustomShelfOrder(arrivals, saved)
-        assertEquals(listOf(30L, 20L, 10L, 40L), updated)
-        val rearranged = requireNotNull(moveShelfComic(updated, 30L, 40L))
-        assertEquals(listOf(20L, 10L, 40L, 30L), rearranged)
-        assertEquals(rearranged, reconcileCustomShelfOrder(arrivals.reversed(), rearranged))
-        assertEquals(rearranged, sortShelfComics(arrivals, SortMode.CUSTOM, customOrder = rearranged).map { it.id })
-        assertEquals(listOf(30L, 20L, 10L, 40L), moveShelfComic(rearranged, 30L, 20L))
-        assertNull(moveShelfComic(rearranged, 30L, 99L))
+    fun manualOrderPersistsInEverySortAndNewLocalBooksKeepTheirSortedSlots() {
+        val arrivals = listOf(
+            comic("10", 100, isJmDownload = true),
+            comic("20", 200),
+            comic("30", 300, isJmDownload = true),
+            comic("25", 250),
+            comic("40", 500)
+        )
+        val saved = listOf(10L, 99L, 30L, 20L)
+
+        assertEquals(listOf(40L, 10L, 25L, 30L, 20L), sortShelfComics(arrivals, SortMode.TIME_DESC, saved).map { it.id })
+        assertEquals(listOf(10L, 30L, 25L, 20L, 40L), sortShelfComics(arrivals, SortMode.TIME_ASC, saved).map { it.id })
+        assertEquals(listOf(40L, 10L, 25L, 30L, 20L), sortShelfComics(arrivals, SortMode.NAME_NUM_DESC, saved).map { it.id })
+        assertEquals(listOf(10L, 30L, 25L, 20L, 40L), sortShelfComics(arrivals, SortMode.NAME_NUM_ASC, saved).map { it.id })
+    }
+
+    @Test
+    fun aNewJmDownloadStartsAtTopButCanBeMovedToAnyPosition() {
+        val books = listOf(comic("10", 100), comic("20", 200, isJmDownload = true), comic("30", 300, isJmDownload = true))
+        val initial = sortShelfComics(books, SortMode.TIME_ASC, listOf(20L, 10L), recentJmId = 30L).map { it.id }
+        assertEquals(listOf(30L, 20L, 10L), initial)
+        val moved = requireNotNull(moveShelfComic(initial, 30L, 10L))
+        assertEquals(listOf(20L, 10L, 30L), sortShelfComics(books, SortMode.TIME_ASC, moved).map { it.id })
+        assertNull(moveShelfComic(initial, 30L, 99L))
+    }
+
+    @Test
+    fun movingFilteredResultsKeepsHiddenBooksInTheirExactSlots() {
+        val order = listOf(1L, 2L, 3L, 4L, 5L, 6L)
+        val visible = setOf(1L, 4L, 6L)
+        assertEquals(listOf(4L, 2L, 3L, 6L, 5L, 1L), moveShelfComic(order, 1L, 6L, visible))
+        assertEquals(listOf(6L, 2L, 3L, 1L, 5L, 4L), moveShelfComic(order, 6L, 1L, visible))
+        assertNull(moveShelfComic(order, 2L, 6L, visible))
+        assertNull(moveShelfComic(order, 1L, 2L, visible))
     }
 
     private fun comic(name: String, createdAt: Long, isJmDownload: Boolean = false) = Comic(

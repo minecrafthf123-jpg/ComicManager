@@ -4,6 +4,12 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateIntOffsetAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -14,6 +20,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -42,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -53,6 +61,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -60,11 +69,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
@@ -99,6 +113,15 @@ private enum class LanguageChoice(@StringRes val labelRes: Int, val languageTags
     SIMPLIFIED_CHINESE(R.string.language_simplified_chinese, "zh-CN"),
     ENGLISH(R.string.language_english, "en")
 }
+
+private const val SHELF_COLUMN_COUNT = 3
+internal const val SHELF_COVER_ASPECT_RATIO = 0.7f
+private const val SHELF_DROP_DURATION_MS = 180
+private val ShelfColumns = GridCells.Fixed(SHELF_COLUMN_COUNT)
+private val ShelfColumnSpacing = 10.dp
+private val ShelfRowSpacing = 12.dp
+
+private data class ShelfReorderPreview(val drag: ShelfReorderDrag, val settlingComics: List<Comic>? = null)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalMaterialApi::class)
 @Composable
@@ -363,24 +386,20 @@ fun MainScreen(
         } else {
             var isRefreshing by remember { mutableStateOf(false) }
             val pullRefreshState = rememberPullRefreshState(isRefreshing, { scope.launch { isRefreshing = true; delay(500); isRefreshing = false } })
-            val customOrder = currentSortMode == SortMode.CUSTOM && !selectMode && !isSearchActive
-            val canReorder = customOrder && isActive && !bulkProgress.isRunning &&
+            val canReorder = !selectMode && isActive && !bulkProgress.isRunning &&
                 lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-            var drag by remember { mutableStateOf<ShelfReorderDrag?>(null) }
-            val activeDrag = drag.takeIf { canReorder }
-            val prospectiveOrder = remember(displayComics, activeDrag?.comicId, activeDrag?.targetId) {
-                val sourceIndex = displayComics.indexOfFirst { it.id == activeDrag?.comicId }
-                val targetIndex = displayComics.indexOfFirst { it.id == activeDrag?.targetId }
-                if (sourceIndex < 0 || targetIndex < 0 || sourceIndex == targetIndex) displayComics
-                else displayComics.toMutableList().apply { add(targetIndex, removeAt(sourceIndex)) }
+            var reorderPreview by remember(canReorder, currentSortMode, searchQuery, isSearchActive) {
+                mutableStateOf<ShelfReorderPreview?>(null)
             }
+            val activeDrag = reorderPreview?.drag
+            val previewComics = reorderPreview?.settlingComics ?: displayComics
             val moveEarlier = stringResource(R.string.shelf_move_earlier)
             val moveLater = stringResource(R.string.shelf_move_later)
 
             Column(Modifier.fillMaxSize().padding(paddingValues)) {
-                if (selectMode || customOrder) {
+                if (selectMode) {
                     Text(
-                        stringResource(if (selectMode) R.string.shelf_v2_drag_hint else R.string.shelf_custom_order_hint),
+                        stringResource(R.string.shelf_v2_drag_hint),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
@@ -388,11 +407,11 @@ fun MainScreen(
                 }
                 Box(Modifier.weight(1f).then(if (selectMode) Modifier else Modifier.pullRefresh(pullRefreshState))) {
                     Box(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp).clipToBounds(),
                         contentAlignment = AbsoluteAlignment.TopLeft
                     ) {
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
+                            columns = ShelfColumns,
                             state = gridState,
                             modifier = Modifier.fillMaxSize()
                                 .shelfDragSelection(
@@ -403,54 +422,68 @@ fun MainScreen(
                                     onSelectionChange = viewModel::replaceSelection
                                 )
                                 .shelfDragReorder(
-                                    enabled = canReorder,
+                                    enabled = canReorder && activeDrag?.landing == null,
                                     gridState = gridState,
                                     orderedIds = orderedComicIds,
-                                    onDragChanged = { drag = it },
-                                    onMove = { source, target -> viewModel.moveComicInCustomOrder(source, target) }
+                                    onDragChanged = { drag ->
+                                        reorderPreview = when {
+                                            drag == null -> null
+                                            drag.landing == null || drag.targetId == null -> ShelfReorderPreview(drag)
+                                            viewModel.sortMode.value == currentSortMode &&
+                                                viewModel.searchQuery.value == searchQuery &&
+                                                viewModel.moveComic(drag.comicId, drag.targetId) -> {
+                                                // Save at release and keep the preview order visible until the cover lands.
+                                                ShelfReorderPreview(drag, displayComics)
+                                            }
+                                            else -> null
+                                        }
+                                    }
                                 ),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(ShelfColumnSpacing),
+                            verticalArrangement = Arrangement.spacedBy(ShelfRowSpacing)
                         ) {
-                            // While the preview reflows, anchor scrolling to the slot rather than the moving comic.
-                            itemsIndexed(
-                                prospectiveOrder,
-                                key = { index, comic -> if (activeDrag == null) comic.id else -1L - index }
-                            ) { index, comic ->
+                            // Reordering keeps the viewport anchored to slots. A book's animation belongs to its ID.
+                            itemsIndexed(previewComics, key = { index, _ -> index }) { index, comic ->
                                 val lifted = activeDrag?.comicId == comic.id
-                                val showOptions = { openComicActions(comic) }
                                 val actions = if (canReorder && activeDrag == null) buildList {
                                     orderedComicIds.getOrNull(index - 1)?.let { target ->
                                         add(CustomAccessibilityAction(moveEarlier) {
-                                            viewModel.moveComicInCustomOrder(comic.id, target)
+                                            viewModel.moveComic(comic.id, target)
                                         })
                                     }
                                     orderedComicIds.getOrNull(index + 1)?.let { target ->
                                         add(CustomAccessibilityAction(moveLater) {
-                                            viewModel.moveComicInCustomOrder(comic.id, target)
+                                            viewModel.moveComic(comic.id, target)
                                         })
                                     }
                                 } else emptyList()
-                                ComicGridItem(
-                                    comic = comic,
-                                    isSelected = comic.id in selectedIds,
-                                    selectMode = selectMode,
-                                    onClick = { if (selectMode) viewModel.toggleSelection(comic.id) else onComicClick(comic.id) },
-                                    onLongClick = if (selectMode || customOrder) null else showOptions,
-                                    onShowActions = if (customOrder) showOptions else null,
-                                    reorderActions = actions,
-                                    modifier = Modifier
-                                        .then(if (customOrder && !lifted) Modifier.animateItemPlacement() else Modifier)
-                                        .alpha(if (lifted) 0.22f else 1f)
-                                )
+                                key(comic.id) {
+                                    ComicGridItem(
+                                        comic = comic,
+                                        isSelected = comic.id in selectedIds,
+                                        selectMode = selectMode,
+                                        onClick = {
+                                            if (reorderPreview == null) {
+                                                if (selectMode) viewModel.toggleSelection(comic.id) else onComicClick(comic.id)
+                                            }
+                                        },
+                                        onTitleLongPress = if (selectMode) null else {
+                                            { if (reorderPreview == null) openComicActions(comic) }
+                                        },
+                                        reorderActions = actions,
+                                        modifier = Modifier
+                                            .animateShelfShift(gridState, index, shelfPreviewIndex(index, activeDrag))
+                                            .alpha(if (lifted) 0f else 1f)
+                                    )
+                                }
                             }
                         }
                         if (activeDrag != null) {
-                            val liftedComic = remember(displayComics, activeDrag.comicId) {
-                                displayComics.firstOrNull { it.id == activeDrag.comicId }
+                            val liftedComic = remember(previewComics, activeDrag.comicId) {
+                                previewComics.firstOrNull { it.id == activeDrag.comicId }
                             }
                             if (liftedComic != null) {
-                                LiftedShelfComic(liftedComic, activeDrag)
+                                LiftedShelfComic(liftedComic, activeDrag) { reorderPreview = null }
                             }
                         }
                     }
@@ -1098,12 +1131,12 @@ private fun ComicGridItem(
     selectMode: Boolean,
     onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null,
-    onShowActions: (() -> Unit)? = null,
+    onTitleLongPress: (() -> Unit)? = null,
     reorderActions: List<CustomAccessibilityAction> = emptyList()
 ) {
     val shape = MaterialTheme.shapes.medium
     val colors = MaterialTheme.colorScheme
+    val detailsLabel = stringResource(R.string.shelf_show_comic_details)
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -1111,8 +1144,14 @@ private fun ComicGridItem(
             .semantics {
                 if (selectMode) selected = isSelected
                 if (reorderActions.isNotEmpty()) customActions = reorderActions
+                if (onTitleLongPress != null) {
+                    onLongClick(label = detailsLabel) {
+                        onTitleLongPress()
+                        true
+                    }
+                }
             }
-            .then(if (onClick == null) Modifier else Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)),
+            .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick)),
         shape = shape,
         border = BorderStroke(1.dp, if (isSelected) colors.primary else colors.outlineVariant),
         colors = CardDefaults.cardColors(
@@ -1126,7 +1165,7 @@ private fun ComicGridItem(
                 SubcomposeAsyncImage(
                     model = ImageRequest.Builder(LocalContext.current).data(coverPath).size(360, 512).crossfade(false).build(),
                     contentDescription = null,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(0.7f),
+                    modifier = Modifier.fillMaxWidth().aspectRatio(SHELF_COVER_ASPECT_RATIO),
                     contentScale = ContentScale.Crop,
                     loading = {
                         Box(Modifier.fillMaxSize().background(colors.surfaceContainerHigh), contentAlignment = Alignment.Center) {
@@ -1145,7 +1184,15 @@ private fun ComicGridItem(
                 )
                 Text(
                     text = comic.name,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .then(
+                            if (onClick != null && onTitleLongPress != null) {
+                                Modifier
+                                    .clearAndSetSemantics { text = AnnotatedString(comic.name) }
+                                    .combinedClickable(onClick = onClick, onLongClick = onTitleLongPress)
+                            } else Modifier
+                        )
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.labelSmall,
                     minLines = 4,
                     maxLines = 4,
@@ -1163,37 +1210,87 @@ private fun ComicGridItem(
                         Checkbox(checked = isSelected, onCheckedChange = null)
                     }
                 }
-            } else if (onShowActions != null) {
-                FilledTonalIconButton(
-                    onClick = onShowActions,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(2.dp),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = colors.surface.copy(alpha = 0.94f),
-                        contentColor = colors.onSurfaceVariant
-                    )
-                ) {
-                    Icon(Icons.Filled.MoreVert, stringResource(R.string.shelf_comic_options), Modifier.size(20.dp))
-                }
             }
         }
     }
 }
 
 @Composable
-private fun LiftedShelfComic(comic: Comic, drag: ShelfReorderDrag) {
+private fun LiftedShelfComic(comic: Comic, drag: ShelfReorderDrag, onSettled: () -> Unit) {
     val density = LocalDensity.current
     val cardShape = MaterialTheme.shapes.medium
+    val onSettledLatest by rememberUpdatedState(onSettled)
+    val lift = remember(drag.comicId) { Animatable(0f) }
+    val landing = drag.landing
+    val dropPosition = remember(drag.comicId, landing) { Animatable(drag.topLeft, IntOffset.VectorConverter) }
+    LaunchedEffect(landing) {
+        lift.animateTo(if (landing == null) 1f else 0f, tween(if (landing == null) 120 else SHELF_DROP_DURATION_MS))
+    }
+    LaunchedEffect(landing, dropPosition) {
+        if (landing != null) {
+            dropPosition.animateTo(landing, tween(SHELF_DROP_DURATION_MS))
+            onSettledLatest()
+        }
+    }
     Box(
-        Modifier.absoluteOffset { drag.topLeft }
+        Modifier.absoluteOffset { if (landing == null) drag.topLeft else dropPosition.value }
             .requiredSize(with(density) { drag.size.width.toDp() }, with(density) { drag.size.height.toDp() })
             .graphicsLayer {
-                scaleX = 1.04f
-                scaleY = 1.04f
-                shadowElevation = 12.dp.toPx()
+                scaleX = 1f + 0.06f * lift.value
+                scaleY = scaleX
+                shadowElevation = 14.dp.toPx() * lift.value
                 shape = cardShape
             }
             .clearAndSetSemantics {}
     ) {
         ComicGridItem(comic, isSelected = false, selectMode = false, onClick = null)
+    }
+}
+
+private fun shelfPreviewIndex(index: Int, drag: ShelfReorderDrag?): Int {
+    val targetIndex = drag?.targetIndex ?: return index
+    val sourceIndex = drag.sourceIndex
+    return when {
+        index > sourceIndex && index <= targetIndex -> index - 1
+        index >= targetIndex && index < sourceIndex -> index + 1
+        else -> index
+    }
+}
+
+@Composable
+private fun Modifier.animateShelfShift(gridState: LazyGridState, index: Int, destination: Int): Modifier {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val offset by remember(gridState, index, destination, density, layoutDirection) {
+        derivedStateOf {
+            if (index == destination) return@derivedStateOf IntOffset.Zero
+            val layout = gridState.layoutInfo
+            val visible = layout.visibleItemsInfo
+            val from = visible.firstOrNull { it.index == index } ?: return@derivedStateOf IntOffset.Zero
+            val destinationOffset = visible.firstOrNull { it.index == destination }?.offset
+            if (destinationOffset != null) return@derivedStateOf destinationOffset - from.offset
+
+            // At a scroll edge the adjacent destination might be clipped and unmeasured.
+            val spacing = with(density) { ShelfColumnSpacing.roundToPx() }
+            val column = destination % SHELF_COLUMN_COUNT
+            val widths = with(ShelfColumns) {
+                density.calculateCrossAxisCellSizes(layout.viewportSize.width, spacing)
+            }
+            val start = widths.take(column).sum() + column * spacing
+            val left = if (layoutDirection == LayoutDirection.Ltr) start
+                else layout.viewportSize.width - start - widths[column]
+            val rows = destination / SHELF_COLUMN_COUNT - index / SHELF_COLUMN_COUNT
+            val rowSpacing = with(density) { ShelfRowSpacing.roundToPx() }
+            IntOffset(left - from.offset.x, rows * (from.size.height + rowSpacing))
+        }
+    }
+    val translation by animateIntOffsetAsState(
+        targetValue = offset,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+        label = "Shelf tile shift"
+    )
+    return graphicsLayer {
+        translationX = translation.x.toFloat()
+        translationY = translation.y.toFloat()
     }
 }

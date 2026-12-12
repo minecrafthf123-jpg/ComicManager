@@ -71,6 +71,11 @@ data class ComicShareState(
     val message: String? = null
 )
 
+private data class ShelfPositions(
+    val manualOrders: Map<SortMode, List<Long>>,
+    val recentJmId: Long? = null
+)
+
 class MainViewModel(
     private val repository: ComicRepository,
     private val sortPreferences: ShelfSortPreferences
@@ -85,8 +90,7 @@ class MainViewModel(
     // Restore before exposing the shelf flow, so the first order is already correct.
     private val _sortMode = MutableStateFlow(sortPreferences.read())
     val sortMode: StateFlow<SortMode> = _sortMode.asStateFlow()
-    private val _customOrder = MutableStateFlow(sortPreferences.readCustomOrder())
-    private val _recentJmDownload = MutableStateFlow<Long?>(null)
+    private val _shelfPositions = MutableStateFlow(ShelfPositions(sortPreferences.readManualOrders()))
     private var previouslySeenIds: Set<Long>? = null
 
     private val _selectMode = MutableStateFlow(false)
@@ -103,13 +107,10 @@ class MainViewModel(
         allComics,
         _searchQuery,
         _sortMode,
-        _customOrder,
-        _recentJmDownload
-    ) { comics, query, sort, customOrder, recentJmDownload ->
-        val filtered = if (query.isBlank()) comics
-        else comics.filter { it.name.contains(query, ignoreCase = true) }
-
-        sortShelfComics(filtered, sort, customOrder.orEmpty(), recentJmDownload)
+        _shelfPositions
+    ) { comics, query, sort, positions ->
+        sortShelfComics(comics, sort, positions.manualOrders[sort].orEmpty(), positions.recentJmId)
+            .matchingShelfQuery(query)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _importState = MutableStateFlow(ImportState())
@@ -129,6 +130,12 @@ class MainViewModel(
         _searchQuery.value = query
     }
 
+    fun showJmComicInShelf(albumId: String) {
+        val id = JmIdParser.normalize(albumId) ?: return
+        _searchQuery.value = "JM$id"
+        _isSearchActive.value = true
+    }
+
     fun toggleSearch() {
         _isSearchActive.value = !_isSearchActive.value
         if (!_isSearchActive.value) {
@@ -137,42 +144,38 @@ class MainViewModel(
     }
 
     fun setSortMode(mode: SortMode) {
-        if (mode == SortMode.CUSTOM && _customOrder.value == null && previouslySeenIds != null) {
-            val currentOrder = sortShelfComics(allComics.value, _sortMode.value, recentJmId = _recentJmDownload.value)
-            saveCustomOrder(currentOrder.map { it.id })
-        }
-        _recentJmDownload.value = null
+        _shelfPositions.update { it.copy(recentJmId = null) }
         sortPreferences.write(mode)
         _sortMode.value = mode
     }
 
-    fun moveComicInCustomOrder(sourceId: Long, destinationId: Long): Boolean {
-        if (_sortMode.value != SortMode.CUSTOM || _isSearchActive.value || _selectMode.value) return false
-        val currentOrder = _customOrder.value ?: return false
-        val moved = moveShelfComic(currentOrder, sourceId, destinationId) ?: return false
-        saveCustomOrder(moved)
+    fun moveComic(sourceId: Long, destinationId: Long): Boolean {
+        if (_selectMode.value) return false
+        val mode = _sortMode.value
+        val positions = _shelfPositions.value
+        val ordered = sortShelfComics(
+            allComics.value, mode, positions.manualOrders[mode].orEmpty(), positions.recentJmId
+        )
+        val query = _searchQuery.value
+        val visibleIds = if (query.isBlank()) null else ordered.matchingShelfQuery(query).mapTo(hashSetOf()) { it.id }
+        val moved = moveShelfComic(ordered.map { it.id }, sourceId, destinationId, visibleIds) ?: return false
+        sortPreferences.writeManualOrder(mode, moved)
+        _shelfPositions.value = positions.copy(
+            manualOrders = positions.manualOrders + (mode to moved),
+            recentJmId = null
+        )
         return true
     }
 
     private fun updateShelfOrdering(comics: List<Comic>) {
         val liveIds = comics.mapTo(hashSetOf()) { it.id }
         if (previouslySeenIds == liveIds) return
-        _recentJmDownload.value = updateRecentJmDownload(
-            comics, previouslySeenIds, _recentJmDownload.value, liveIds
-        )
-        previouslySeenIds = liveIds
-        val savedOrder = _customOrder.value
-        if (savedOrder != null) {
-            saveCustomOrder(reconcileCustomShelfOrder(comics, savedOrder))
-        } else if (_sortMode.value == SortMode.CUSTOM) {
-            saveCustomOrder(sortShelfComics(comics, SortMode.TIME_DESC).map { it.id })
+        _shelfPositions.update { positions ->
+            positions.copy(recentJmId = updateRecentJmDownload(
+                comics, previouslySeenIds, positions.recentJmId, liveIds
+            ))
         }
-    }
-
-    private fun saveCustomOrder(ids: List<Long>) {
-        if (_customOrder.value == ids) return
-        sortPreferences.writeCustomOrder(ids)
-        _customOrder.value = ids
+        previouslySeenIds = liveIds
     }
 
     fun importComics(context: Context, uris: List<Uri>) {

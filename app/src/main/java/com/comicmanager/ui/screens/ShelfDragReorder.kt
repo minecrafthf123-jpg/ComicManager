@@ -30,23 +30,29 @@ import kotlin.math.roundToInt
 /** Position and size are in pixels in the unpadded grid's coordinate space. */
 internal data class ShelfReorderDrag(
     val comicId: Long,
+    val sourceIndex: Int,
     val targetId: Long?,
+    val targetIndex: Int?,
     val topLeft: IntOffset,
-    val size: IntSize
+    val size: IntSize,
+    val landing: IntOffset? = null
 )
 
-private data class ReorderHold(val comicId: Long, val grabOffset: Offset, val itemSize: IntSize)
+private data class ReorderHold(
+    val comicId: Long,
+    val sourceIndex: Int,
+    val grabOffset: Offset,
+    val itemSize: IntSize
+)
 
 @Composable
 internal fun Modifier.shelfDragReorder(
     enabled: Boolean,
     orderedIds: List<Long>,
     gridState: LazyGridState,
-    onDragChanged: (ShelfReorderDrag?) -> Unit,
-    onMove: (Long, Long) -> Unit
+    onDragChanged: (ShelfReorderDrag?) -> Unit
 ): Modifier {
     val updateDrag by rememberUpdatedState(onDragChanged)
-    val commitMove by rememberUpdatedState(onMove)
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val scrollEdge = with(density) { 64.dp.toPx() }
@@ -54,26 +60,25 @@ internal fun Modifier.shelfDragReorder(
     var hold by remember { mutableStateOf<ReorderHold?>(null) }
     var pointerPosition by remember { mutableStateOf(Offset.Zero) }
 
-    fun targetAt(position: Offset, comicId: Long): Long? {
+    fun targetAt(position: Offset): LazyGridItemInfo? {
         val layout = gridState.layoutInfo
         val size = layout.viewportSize
         if (position.x < 0f || position.x >= size.width || position.y < 0f || position.y >= size.height) {
             return null
         }
-        val slot = layout.visibleItemsInfo.minByOrNull { it.distanceSquaredTo(position) }?.index
-        // The preview can move keys between cells. Map hit cells back to the stable base order.
-        return slot?.let(orderedIds::getOrNull)?.takeUnless { it == comicId }
+        return layout.visibleItemsInfo.minByOrNull { it.distanceSquaredTo(position) }
     }
 
-    fun dispatchPreview(held: ReorderHold, position: Offset) {
+    fun preview(held: ReorderHold, position: Offset, slot: LazyGridItemInfo?): ShelfReorderDrag {
         val topLeft = position - held.grabOffset
-        updateDrag(
-            ShelfReorderDrag(
-                comicId = held.comicId,
-                targetId = targetAt(position, held.comicId),
-                topLeft = IntOffset(topLeft.x.roundToInt(), topLeft.y.roundToInt()),
-                size = held.itemSize
-            )
+        val targetIndex = slot?.index?.takeUnless { it == held.sourceIndex }
+        return ShelfReorderDrag(
+            comicId = held.comicId,
+            sourceIndex = held.sourceIndex,
+            targetId = targetIndex?.let(orderedIds::getOrNull),
+            targetIndex = targetIndex,
+            topLeft = IntOffset(topLeft.x.roundToInt(), topLeft.y.roundToInt()),
+            size = held.itemSize
         )
     }
 
@@ -95,7 +100,7 @@ internal fun Modifier.shelfDragReorder(
             }
             val speed = (distance / edge).coerceIn(-1f, 1f) * scrollSpeed
             if (speed != 0f && gridState.scrollBy(speed * seconds) != 0f && hold === held) {
-                dispatchPreview(held, pointerPosition)
+                updateDrag(preview(held, pointerPosition, targetAt(pointerPosition)))
             }
         }
     }
@@ -104,21 +109,22 @@ internal fun Modifier.shelfDragReorder(
     return pointerInput(gridState, orderedIds) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            val comicId = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.contains(down.position) }
-                ?.key as? Long ?: return@awaitEachGesture
+            val source = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.containsCover(down.position) }
+                ?: return@awaitEachGesture
+            val comicId = orderedIds.getOrNull(source.index) ?: return@awaitEachGesture
             val longPress = awaitReorderHold(down) ?: return@awaitEachGesture
             val picked = gridState.layoutInfo.visibleItemsInfo.firstOrNull {
-                it.key == comicId && it.contains(longPress.position)
+                it.index == source.index && it.containsCover(longPress.position)
             } ?: return@awaitEachGesture
             val origin = Offset(picked.offset.x.toFloat(), picked.offset.y.toFloat())
-            val held = ReorderHold(comicId, longPress.position - origin, picked.size)
+            val held = ReorderHold(comicId, picked.index, longPress.position - origin, picked.size)
             longPress.consume()
             pointerPosition = longPress.position
             hold = held
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            var targetId: Long? = null
+            var release: ShelfReorderDrag? = null
             try {
-                dispatchPreview(held, pointerPosition)
+                updateDrag(preview(held, pointerPosition, picked))
                 while (true) {
                     // Take moves before the lazy grid or the horizontal pager can claim them.
                     val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -126,17 +132,22 @@ internal fun Modifier.shelfDragReorder(
                     if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
                     change.consume()
                     if (!change.pressed) {
-                        targetId = targetAt(change.position, comicId)
+                        val target = targetAt(change.position)
+                        val landing = target ?: gridState.layoutInfo.visibleItemsInfo.firstOrNull {
+                            it.index == held.sourceIndex
+                        }
+                        release = landing?.let {
+                            preview(held, change.position, target).copy(landing = it.offset)
+                        }
                         break
                     }
                     pointerPosition = change.position
-                    dispatchPreview(held, pointerPosition)
+                    updateDrag(preview(held, pointerPosition, targetAt(pointerPosition)))
                 }
             } finally {
                 hold = null
-                updateDrag(null)
+                updateDrag(release)
             }
-            targetId?.let { commitMove(comicId, it) }
         }
     }
 }
@@ -158,9 +169,11 @@ private suspend fun AwaitPointerEventScope.awaitReorderHold(down: PointerInputCh
     return last.takeUnless { interrupted }
 }
 
-private fun LazyGridItemInfo.contains(position: Offset): Boolean =
-    position.x >= offset.x && position.x < offset.x + size.width &&
-        position.y >= offset.y && position.y < offset.y + size.height
+private fun LazyGridItemInfo.containsCover(position: Offset): Boolean {
+    val coverHeight = (size.width / SHELF_COVER_ASPECT_RATIO).roundToInt().coerceAtMost(size.height)
+    return position.x >= offset.x && position.x < offset.x + size.width &&
+        position.y >= offset.y && position.y < offset.y + coverHeight
+}
 
 private fun LazyGridItemInfo.distanceSquaredTo(position: Offset): Float {
     val dx = position.x - position.x.coerceIn(offset.x.toFloat(), (offset.x + size.width).toFloat())
